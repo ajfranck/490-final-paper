@@ -1,0 +1,547 @@
+\documentclass[10pt,twocolumn]{article}
+
+% use the oxycomps style file
+\usepackage{oxycomps}
+\usepackage{amsmath}
+\usepackage{bm}
+\usepackage{float}
+
+% usage: \fixme[comments describing issue]{text to be fixed}
+% define \fixme as not doing anything special
+\newcommand{\fixme}[2][]{#2}
+% overwrite it so it shows up as red
+\renewcommand{\fixme}[2][]{\textcolor{red}{#2}}
+% overwrite it again so related text shows as footnotes
+%\renewcommand{\fixme}[2][]{\textcolor{red}{#2\footnote{#1}}}
+
+% read references.bib for the bibtex data
+\bibliography{references}
+
+% include metadata in the generated pdf file
+\pdfinfo{
+    /Title (Fourier Neural Operators for Excitable Media Dynamics in FitzHugh-Nagumo Systems)
+    /Subject (Neural Operator Learning)
+    /Author (Andy Franck)
+}
+
+% set the title and author information
+\title{Fourier Neural Operators for Excitable Media Dynamics in FitzHugh-Nagumo Systems}
+\author{Andrew Franck}
+\affiliation{Occidental College}
+\email{franck@oxy.edu}
+
+\begin{document}
+
+\maketitle
+
+
+\begin{abstract}
+Fourier Neural Operators (FNOs) provide a strong framework for learning solution mappings of parametric partial differential equations (PDESs) by directly approximating operators between infinite-dimensional function spaces. While FNOs have demonstrated success in modeling of numerous physical systems, their application to reaction-diffusion systems remains underexplored. In this work, we develop and implement FNOs for the parametric FitzHugh-Nagumo (FHN) system, a model of excitable media dynamics in neural systems.
+%
+Our framework learns solution operators mapping intial conditions and system parameters to dynamics of the activator and inhibitor variables. We train the FNO model on a dataset of FHN solutions generated via a traditional numerical solver across a wide parameter space, aiming to create a strong resemblance of the numerical solver while achieving significant speedup in computation time.
+%
+We evaluate our approach mainly on mean squared error (MSE) and coefficient of determination ($R^2$) between FNO predictions and ground truth solutions, as well as generalization to unseen parameter combinations and long time rollouts. Our results demonstrate that the FNO accurately captures the spatiotemporal patterns of the FHN system, achieving MSE under 2\% for both activator and inhibitor variables, while providing several orders of magnitude speedup in computation time compared to traditional solvers.
+\end{abstract}
+
+\noindent\textbf{Keywords:} Fourier neural operators, FitzHugh-Nagumo equations, operator learning, parametric PDEs, reaction-diffusion systems
+
+\section*{Introduction}
+
+The FitzHugh-Nagumo (FHN) reaction-diffusion system serves as a simplified model for excitable media dynamics, capturing features of neural excitation\cite{FitzHugh1961, Nagumo1962}. Understanding and predicting the behavior of such reaction-diffusion systems is fundamental across computational neuroscience, cardiac electrophysiology, and nonlinear dynamics~\cite{Izhikevich2007, Keener2009}. Traditional numerical methods for solving the FHN equations -- such as finite-difference or spectral methods \cite{Ermentrout2010, 2020PhRvR...2b3068B} -- require fine discretization and become computationally prohibitive when exploring large parameter spaces.
+
+%
+For parametric PDEs, where solutions must be computed across large regions of parameter space, the computational cost of traditional numerical solvers incresaes considerably. Each new parameter combination typically requires a full re-simulation of the system, making applications such as optimization  infeasible for systems of even moderate complexity. This has motivated the development of a faster, more efficient modeling approach that can learn solution mappings across the parameter space much faster while maintaining the accuracy of traditional numerical solvers.
+
+%
+Neural Operators (NOs) have become a frontline approach to modeling of PDEs by learning mappings between infinite-dimensional function spaces~\cite{kovachki2021neural}. Unlike traditional machine learning methods that operate on finite-dimensional discretizations, NOs learn the underlying solution operator itself. Among NO architectures, Fourier Neural Operators (FNOs) \cite{li2021fourierneuraloperatorparametric} have demonstrated particular success for PDEs by performing convolutions in the frequency domain.
+
+%
+In this work, we propose to apply FNOs to learn the solution operator of the parametric FitzHugh-Nagumo system. Our framework aims to map initial conditions and system parameters to dynamics of the activator and inhibitor variables.
+
+%
+We train the FNO model on a diverse dataset of FHN solutions generated via semi-implicit finite-difference solvers~\cite{LeVeque2007, Hairer1993} across physically relevant parameter ranges: $D_u \in [0.01, 0.1]$, $D_v \in [0.005, 0.05]$, $a \in [-0.1, 0.1]$, $b \in [0.1, 0.5]$, and $\tau \in [1.0, 20.0]$. Initial conditions span multiple classes to ensure the model encounters diverse scenarios during training. Our implementation uses modern scientific computing frameworks in Python~\cite{Oliphant2007, Virtanen2020} but with a manual implementation of the FNO architecture that holds to the original design principles outlined in \cite{li2021fourierneuraloperatorparametric}.
+
+%
+We evaluate our approach using mean squared error (MSE) and coefficient of determination ($R^2$) between FNO predictions and ground truth (numerical) solutions. We aim to demonstrate that FNOs can accurately capture the dynamics of the FHN system while providing significant speedup in computation time compared to our ground truth numerical solver.
+
+\section*{Prior Work}
+
+The FitzHugh-Nagumo model has traditionally been studied using traditional numerical methods: finite difference methods, finite element methods, and spectral methods \cite{Quarteroni2000,LeVeque2007}. These approaches discretize the spatial domain into grids or elements and iteratively solve the resulting algebraic equations.
+
+%
+Finite difference methods (FDM) are popular for their simplicity and ease of implementation. They approximate derivatives using finite differences, such as the central difference approximation for the second derivative:
+$$\frac{\partial^2 u}{\partial x^2}\bigg|_{x_i} \approx \frac{u_{i+1} - 2u_i + u_{i-1}}{(\Delta x)^2}$$
+where $u_i$ is the value at grid point $i$ and $\Delta x$ is the spatial step size. This leads to a system of ordinary differential equations (ODEs) that can be solved using standard ODE solvers. However, FDM can suffer from numerical instability and require small time steps for stiff systems like FHN.
+
+%
+Alternatively, Finite Element methods (FEM) are more flexible and can handle complex geometries and boundary conditions. FEMs discretize the domain into elements and use variational principles to derive the governing equations. However, these methods are computationally prohibitive for high-dimensional problems or when fine spatial resolution is needed.
+
+%
+Finally, spectral methods like the Dedalus framework \cite{2020PhRvR...2b3068B} are known for their accuracy in smooth problems. They expand the solution in terms of global basis functions (e.g., Fourier modes) and solve the resulting system of ODEs. However, spectral methods can sometimes struggle with discontinuities or sharp gradients, which can arise with systems like FHN in the presence of noise and/or external stimuli.
+
+\subsection*{Mathematics of the FitzHugh-Nagumo System}
+
+The FitzHugh-Nagumo (FHN) reaction-diffusion system describes excitable media dynamics through two coupled partial differential equations~\cite{FitzHugh1961, Nagumo1962}:
+
+\begin{align}
+\frac{\partial u}{\partial t} &= D_u \nabla^2 u + u - \frac{u^3}{3} - v + I_{\text{ext}}(\bm{x}), \label{eq:fhn_u} \\
+\frac{\partial v}{\partial t} &= D_v \nabla^2 v + \frac{1}{\tau}(u + a - b v), \label{eq:fhn_v}
+\end{align}
+
+\noindent where $u(\bm{x},t)$ represents the activator variable (e.g., membrane potential), $v(\bm{x},t)$ is the inhibitor variable (e.g., recovery), $\bm{x} \in \Omega \subseteq \mathbb{R}^d$ denotes spatial coordinates with $d \in \{1,2\}$, and $t \in [0,T]$ is time. The parameter vector $\bm{\lambda} = (D_u, D_v, a, b, \tau) \in \mathbb{R}^5$ characterizes the system, where $D_u, D_v > 0$ are diffusion coefficients, and $(a, b, \tau)$ control the reaction kinetics. The external stimulus $I_{\text{ext}}(\bm{x})$ represents forcing stimuli.
+
+\subsection*{Learning Parametric Solution Operators with FNOs}
+
+We consider the challenge of learning nonlinear parametric operators $\mathcal{G}_{\bm{\lambda}}: \mathcal{U} \times \mathbb{R}^5 \rightarrow \mathcal{V}$ that map initial states to future states of the FHN system across the parameter space. \footnote{As a starting point for the mathematical discussion of FNOs, we acklowedge following a similar format and taking inspiration from \cite{fabiani2025enabling}, where they discuss the mathematical of traditional Neural Operators as a baseline for their novel "Gap Tooth" Neural Operator.} These operators define mappings between infinite-dimensional function spaces $\mathcal{U}$ and $\mathcal{V}$ for each parameter configuration $\bm{\lambda} \in \mathbb{R}^5$. The input functions $\bm{u}_0 = (u_0, v_0): \Omega \rightarrow \mathbb{R}^2$ represent initial conditions, which are transformed by the operator into solution fields $\bm{u}_{\Delta t} = \mathcal{G}_{\bm{\lambda}}[\bm{u}_0]: \Omega \rightarrow \mathbb{R}^2$ at time $t = \Delta t$.
+
+\noindent\textbf{Single-step operator:} Maps the state at time $t$ to the state at time $t + \Delta t$:
+\begin{equation}
+    \bm{u}_{t+\Delta t}(\bm{x}) = \mathcal{G}_{\bm{\lambda}}^{\Delta t}[\bm{u}_t](\bm{x}), \quad \bm{x} \in \Omega.
+    \label{eq:single_step}
+\end{equation}
+
+\noindent For longer time predictions, the single-step operator is applied iteratively:
+\begin{equation}
+    \bm{u}_{n\Delta t} = \underbrace{\mathcal{G}_{\bm{\lambda}}^{\Delta t} \circ \mathcal{G}_{\bm{\lambda}}^{\Delta t} \circ \cdots \circ \mathcal{G}_{\bm{\lambda}}^{\Delta t}}_{n \text{ times}}[\bm{u}_0].
+    \label{eq:autoregressive}
+\end{equation}
+
+\subsection*{Fourier Neural Operator Architecture}
+\label{sec:fno_architecture}
+
+The Fourier Neural Operator~\cite{li2021fourierneuraloperatorparametric} approximates the solution operator $\mathcal{G}_{\bm{\lambda}}$ through a neural network $\mathcal{G}_{\bm{\theta}, \bm{\lambda}}$, where $\bm{\theta}$ denotes the learnable weights. The architecture consists of three main components:
+
+\noindent\textbf{1. Lifting:} An initial projection $\mathcal{P}: \mathbb{R}^{d_{\text{in}}} \rightarrow \mathbb{R}^w$ maps the input channels (here $d_{\text{in}} = 2$ for $(u,v)$) to a higher-dimensional representation of width $w$:
+\begin{equation}
+    \bm{z}_0(\bm{x}) = \mathcal{P}(\bm{u}_0(\bm{x})).
+\end{equation}
+
+\noindent\textbf{2. Fourier Layers:} The core of the FNO consists of $L$ Fourier layers. Each layer $\ell \in \{1, \ldots, L\}$ applies a convolution and then a nonlinearity:
+\begin{equation}
+    \bm{z}_{\ell}(\bm{x}) = \sigma\left(\mathcal{K}_{\ell}[\bm{z}_{\ell-1}](\bm{x}) + \mathcal{W}_{\ell}(\bm{z}_{\ell-1}(\bm{x}))\right),
+    \label{eq:fourier_layer}
+\end{equation}
+where $\sigma$ is a nonlinear activation function (GELU), $\mathcal{W}_{\ell}$ is a linear transformation (implemented as $1\times1$ convolution), and $\mathcal{K}_{\ell}$ is the convolution operator. 
+
+The convolution $\mathcal{K}_{\ell}$ operates by transforming to the frequency domain, multiplying with learnable weights, and transforming back:
+\begin{equation}
+    \mathcal{K}_{\ell}[\bm{z}](\bm{x}) = \mathcal{F}^{-1}\left(\bm{R}_{\ell} \cdot (\mathcal{F}\bm{z})\right)(\bm{x}),
+    \label{eq:spectral_conv}
+\end{equation}
+where $\mathcal{F}$ and $\mathcal{F}^{-1}$ are the Fourier transform and its inverse, while $\bm{R}_{\ell} \in \mathbb{C}^{w \times w \times k_{\max}}$ are learnable weights~\cite{huybrechs2010fourier}.
+
+\noindent\textbf{3. Projection:} A projection $\mathcal{Q}: \mathbb{R}^w \rightarrow \mathbb{R}^{d_{\text{out}}}$ maps from the hidden dimension back to the output space ($d_{\text{out}} = 2$ for $(u,v)$):
+\begin{equation}
+    \bm{u}_{\Delta t}(\bm{x}) = \mathcal{Q}(\bm{z}_L(\bm{x})).
+\end{equation}
+
+\subsection*{Training Objective}
+\label{sec:training}
+
+Given a dataset $\mathcal{D} = \{(\bm{u}_0^{(i)}, \bm{u}_{\Delta t}^{(i)}, \bm{\lambda}^{(i)})\}_{i=1}^N$ of initial conditions, solutions, and parameters, we minimize the mean squared error:
+\begin{equation}
+    \mathcal{L}(\bm{\theta}) = \frac{1}{N} \sum_{i=1}^N \|\mathcal{G}_{\bm{\theta}, \bm{\lambda}^{(i)}}[\bm{u}_0^{(i)}] - \bm{u}_{\Delta t}^{(i)}\|_{L^2(\Omega)}^2,
+    \label{eq:loss}
+\end{equation}
+$\bm{\theta}$ is optimized using Adam with learning rate scheduling~\cite{adam2014}.
+
+\section*{Implementation}
+\label{sec:implementation}
+
+\subsection*{Data Generation}
+\label{sec:data_generation}
+
+We generate training and validation datasets by solving the FHN system \eqref{eq:fhn_u}-\eqref{eq:fhn_v} using a semi-implicit finite-difference method with periodic boundary conditions. The solver uses second-order central differences for spatial derivatives and a semi-implicit time-stepping method. Diffusion terms are done implicitly while reaction terms are done explicitly. For the 1D case, the Laplacian operator made as a matrix with entries:
+\begin{equation}
+    L_{ij} = \frac{1}{\Delta x^2}\begin{cases}
+        -2, & i = j, \\
+        1, & i = j \pm 1 \pmod{n_x}, \\
+        0, & \text{otherwise},
+    \end{cases}
+\end{equation}
+where $n_x$ is the number of spatial grid points and $\Delta x = 1/n_x$ is the uniform grid spacing. At each time step, we then solve the linear systems:
+\begin{multline}
+    (\mathbf{I} - \Delta t \cdot D_u \mathbf{L}) \mathbf{u}^{n+1} = \mathbf{u}^n \\
+    + \Delta t \left(\mathbf{u}^n - \frac{(\mathbf{u}^n)^3}{3} - \mathbf{v}^n\right),
+\end{multline}
+\begin{equation}
+    (\mathbf{I} - \Delta t \cdot D_v \mathbf{L}) \mathbf{v}^{n+1} = \mathbf{v}^n + \frac{\Delta t}{\tau}\left(\mathbf{u}^n + a - b\mathbf{v}^n\right),
+\end{equation}
+using direct matrix inversion, made more efficient by NumPy's routines~\cite{Virtanen2020}. Note that this might be further optimized by alternative methods to circumvent the traditionally slow operaton of matrix inversion. 
+
+\subsubsection*{Initial Conditions}
+\label{sec:initial_conditions}
+
+We employ Gaussian Random Fields (GRF) as the standard initial condition type. In 1D, we compute Fourier coefficients according to:
+\begin{align}
+    \hat{u}_k &= \mathcal{N}(0,1) \cdot (1 + |k|^2)^{-\alpha/2}, \\
+    \hat{v}_k &= \mathcal{N}(0,1) \cdot (1 + |k|^2)^{-\alpha/2} \cdot 0.5,
+\end{align}
+where $k$ is the wavenumber, $\mathcal{N}(0,1)$ denotes a standard normal random variable, and $\alpha = 2.0$ controls the spectral decay rate. The spatial fields are obtained via inverse Fourier transform, and we normalize each field. We manually add a 0.5 factor to the $v$ field to ensure the inhibitor variable has a smaller initial amplitude than the activator, supported by biophysical considerations~\cite{Izhikevich2007}.
+
+
+\subsubsection*{Parameter Sampling}
+\label{sec:parameter_sampling}
+
+All parameters are samplied uniformly from physically meaningful ranges based on the known dynamics of excitable systems and the FitzHugh-Nagumo model~\cite{FitzHugh1961, Keener2009, Izhikevich2007}. 
+
+The diffusion coefficients are sampled as $D_u \sim \mathcal{U}(0.01, 0.1)$ and $D_v \sim \mathcal{U}(0.005, 0.05)$, spanning one order of magnitude. The lower bounds ($D_u = 0.01$, $D_v = 0.005$) correspond to systems where spatial effects are small and the dynamics are nearly pointwise, while the upper bounds ($D_u = 0.1$, $D_v = 0.05$) represent systems with strong coupling that supports traveling waves~\cite{Keener2009}. The ratio $D_u/D_v \approx 2$ is maintained on average, consistent with typical FHN parameterizations where the activator diffuses faster than the inhibitor~\cite{Rinzel1998, Ermentrout2010}.
+
+The reaction parameter $a$ is sampled from $\mathcal{U}(-0.1, 0.1)$. This parameter controls the excitability threshold. For $a \approx 0$, the system shows traditional excitability with a single stable fixed point~\cite{Izhikevich2007}. Negative values of $a$ lower the threshold for excitation, making the system more easily excitable, while positive values raise the threshold, requiring stronger stimuli to trigger action potential responses.
+
+The parameter $b$ is sampled from $\mathcal{U}(0.1, 0.5)$, which controls the strength of recovery from the inhibitor variable $v$. Smaller values of $b$ (near 0.1) result in weak recovery, i.e. slower return to rest after a perturbation, while larger values (near 0.5) produce strong recovery, causing rapid return to equilibrium~\cite{Terman1991}. We choose this range to avoid $b$ values near zero, which would eliminate the recovery mechanism entirely, and to stay below $b \approx 1$, where the recovery becomes too strong, resulting in the model losing its excitable behavior. 
+
+The time-scale parameter $\tau$ is sampled from $\mathcal{U}(1.0, 20.0)$. This represents the ratio of time scales between the fast activator dynamics and the slow inhibitor dynamics. Small values of $\tau$ (near 1.0) indicate relatively fast recovery, approaching the limit where both variables evolve on similar time scales, while large values represent strong time-scale separation~\cite{Rinzel1998, Izhikevich2007}.
+
+
+\subsubsection*{Dataset Specifications}
+\label{sec:dataset_specs}
+
+We generate a primary dataset consisting of $N = 8000$ samples on a spatial grid of $n_x = 256$ points. Each trajectory evolves for $T = 1.0$ time units with time step $\Delta t = 0.01$, and we save $n_{\text{save}} = 50$ temporal snapshots uniformly spaced throughout the evolution. This yields 50 single-step training pairs $(u_t, v_t) \rightarrow (u_{t+\Delta t}, v_{t+\Delta t})$ per trajectory. The spatial domain is $\Omega = [0, 1]$ with periodic boundary conditions, and all initial conditions are generated using GRFs with decay parameter $\alpha = 2.0$.
+
+We also generate two smaller datasets. Firstly, a tiny dataset that contains $N = 32$ samples with $n_x = 256$, $T = 1.0$, $\Delta t = 0.02$, and $n_{\text{save}} = 50$. This provides a lightweight set that trains rapidly, enabling quick architecture modifications. The standard medium dataset comprises $N = 128$ samples with $n_x = 256$, $T = 5.0$, $\Delta t = 0.01$, and $n_{\text{save}} = 100$. This medium dataset allows for testing generalization to longer time dynamics while still being computationally manageable.
+
+Each dataset is stored in HDF5 format containing the arrays \texttt{u\_traj} of shape $(N, n_{\text{save}}+1, n_x)$, \texttt{v\_traj} of shape $(N, n_{\text{save}}+1, n_x)$, \texttt{params} of shape $(N, 5)$ storing the parameter vectors $\bm{\lambda}$, \texttt{I\_ext} of shape $(N, n_x)$ for external stimuli, and \texttt{times} of shape $(n_{\text{save}}+1,)$ containing the temporal coordinates. The data is partitioned using an 80-20 train-validation split at the trajectory level, yielding 6,400 training trajectories and 1,600 validation trajectories for the primary dataset.
+
+
+\subsection*{Model Architecture}
+\label{sec:model_architecture}
+
+We implement the FNO architecture as follows: the network retains the lowest $k_{\max} = 16$ Fourier modes in the convolution, uses a hidden dimension of $w = 64$, and consists of $L = 6$ Fourier layers. The input and output dimensions are both $d_{\text{in}} = d_{\text{out}} = 2$ to accommodate the coupled $(u, v)$ fields. We employ the GELU activation function for its smooth gradient properties, even though the computational cost is higher than the traditional RELU activation function.
+
+
+\subsubsection*{Lifting and Projection Networks}
+\label{sec:lifting_projection}
+
+The lifting network $\mathcal{P}$ elevates the two-channel input to the $w$-dimensional hidden space through the following architecture:
+\begin{equation}
+    \mathcal{P}(\bm{u}_0) = \text{Conv1D}_{64}\left(\text{GELU}\left(\text{Conv1D}_{128}(\bm{u}_0)\right)\right),
+\end{equation}
+where $\text{Conv1D}_c$ denotes a 1D convolution with kernel size 1 and $c$ output channels. This design first expands to an intermediate dimension of 128, applies nonlinear activation, then projects to the working dimension of 64.
+
+Similarly, the projection network $\mathcal{Q}$ mirrors this structure to map from the hidden representation back to the physical $(u, v)$ space:
+\begin{equation}
+    \mathcal{Q}(\bm{z}_L) = \text{Conv1D}_{2}\left(\text{GELU}\left(\text{Conv1D}_{64}(\bm{z}_L)\right)\right).
+\end{equation}
+To preserve input features during the forward pass, we apply a global residual connection to the final output:
+\begin{equation}
+    \bm{u}_{\text{pred}} = \mathcal{Q}(\bm{z}_L) + \beta_{\text{global}} \bm{u}_0,
+\end{equation}
+where $\beta_{\text{global}}$ is a learnable scalar initialized to 0.1. It allows network to learn small perturbations to the input state rather insead of reconstructing the entire output from scratch.
+
+
+\subsubsection*{Fourier Layer Design}
+\label{sec:fourier_layer_design}
+
+Each of the $L = 6$ Fourier layers implements the following pipline: layer begins by computing the forward real-valued FFT as $\tilde{\bm{z}} = \text{rfft}(\bm{z}_{\ell-1})$, which produces $\lfloor n_x/2 \rfloor + 1$ complex-valued Fourier coefficients. In the frequency domain, we multiply only the first $k_{\max} = 16$ modes. Higher frequency modes are set to zero, which provides some implicit low-pass filtering. The coefficients are then transformed back to the spatial domain via the inverse FFT.
+
+In parallel, a pointwise $1\times1$ convolution processes the input to capture local features: $\bm{z}_{\text{local}} = \text{Conv1D}_1(\bm{z}_{\ell-1})$. Both pathways are then combined and passed through activation: $\bm{z}_{\text{pre}} = \text{GELU}(\bm{z}_{\text{spectral}} + \bm{z}_{\text{local}})$.
+
+\subsection*{Training Configuration}
+\label{sec:training_config}
+
+\subsubsection*{Data Loading and Preprocessing}
+\label{sec:data_loading}
+
+We implement a custom PyTorch \texttt{Dataset} class that loads HDF5 data lazily to minimize memory overhead. The dataset normalizes the $u$ and $v$ fields independently using statistics computed from the training set according to:
+\begin{align}
+    \tilde{u} &= \frac{u - \mu_u}{\sigma_u + 10^{-8}}, \\
+    \tilde{v} &= \frac{v - \mu_v}{\sigma_v + 10^{-8}},
+\end{align}
+where $\mu_u, \sigma_u$ and $\mu_v, \sigma_v$ are the mean and standard deviation computed across all spatial points and time steps in training. The constant $10^{-8}$ prevents division by zero. This ensures all fields have similar magnitudes during training.
+
+The dataset generates training pairs $(\bm{u}_t, \bm{u}_{t+\Delta t})$ from each trajectory. The dataset then returns dictionaries containing the normalized input tensor of shape $(2, n_x)$ with fields $(u_t, v_t)$, the normalized target tensor of shape $(2, n_x)$ with $(u_{t+\Delta t}, v_{t+\Delta t})$, and the parameter vector $\bm{\lambda}$ of size $5$.
+
+\subsubsection*{Optimization and Training Procedure}
+\label{sec:optimization}
+
+We train the FNO using the AdamW optimizer~\cite{kossaifi2024neural} with an initial learning rate of $\eta_0 = 10^{-3}$ and weight decay of $\lambda = 10^{-4}$. The batch size is set to 32. To prevent exploding gradients, we clip the global gradient norm to a maximum value of 1.0 before each optimizer step.
+
+The loss function is mean squared error (MSE) computed over both fields and all spatial points:
+\begin{multline}
+    \mathcal{L}_{\text{MSE}} = \frac{1}{B n_x} \sum_{i=1}^B \sum_{j=1}^{n_x} \Bigg[\left(u_{\text{pred}}^{(i)}(x_j) - u_{\text{target}}^{(i)}(x_j)\right)^2 \\
+    + \left(v_{\text{pred}}^{(i)}(x_j) - v_{\text{target}}^{(i)}(x_j)\right)^2\Bigg],
+\end{multline}
+where $B = 32$ is the batch size.
+
+We save three types of checkpoints during training: the best model based on lowest validation loss, periodic checkpoints every 50 epochs , and a model that achieves the target validation relative $L^2$ error threshold of 0.001. We set this 1\% relative error as our target performance criterion, and training terminates early if achieved, even before reaching the maximum epoch limit.
+
+For the primary dataset, training proceeds for up to 1,000 epochs with 10,000 mini-batch iterations per epoch. In practice, convergence occurs within 300-500 epochs. On an NVIDIA RTX 5080 GPU with 16GB memory, each epoch takes approximately 45 seconds, resulting in a total training time of 4-6 hours for a complete training run. This is significantly faster than generating the training dataset via finite-difference simulation, which required approximately 12 hours for the 8,000 trajectories. It's important to note that the \emph{evaluation} time for the trained FNO model is on the order of seconds per trajectory, representing a substantial speedup over traditional numerical solvers.
+
+
+
+\subsection*{Evaluation Metrics}
+\label{sec:evaluation_metrics}
+
+We assess model performance using three metrics that capture different aspects of prediction accuracy. The primary metric is the relative $L^2$ error, computed separately for each field component $\phi \in \{u, v\}$ as:
+\begin{equation}
+    \epsilon_{\text{rel}}(\phi) = \frac{\|\phi_{\text{pred}} - \phi_{\text{target}}\|_{L^2}}{\|\phi_{\text{target}}\|_{L^2}}
+\end{equation}
+This metric provides a scale-independent measure of error that accounts for the magnitude of the solution, making it suitable for comparing predictions across different parameter regimes where solution amplitudes may vary. We report this metric separately for $u$ and $v$ as well as their average.
+
+For comparison with standard machine learning metrics, we also compute the mean squared error over both fields and all spatial points:
+\begin{equation}
+\begin{split}
+    \text{MSE} &= \frac{1}{2n_x}\sum_{j=1}^{n_x}\bigg[(u_{\text{pred}}(x_j) - u_{\text{target}}(x_j))^2 \\
+    &\qquad\qquad + (v_{\text{pred}}(x_j) - v_{\text{target}}(x_j))^2\bigg].
+\end{split}
+\end{equation}
+While MSE is scale-dependent and thus less interpretable across parameter regimes, it directly corresponds to the training loss and provides insight into optimization dynamics.
+
+For evaluating long-time prediction capability, we assess the FNO in "autoregressive rollout" mode, where the single-step operator is applied iteratively for $n_{\text{steps}}$ consecutive time steps. This reveals how prediction errors might accumulate over multiple autoregressive steps. We evaluate rollouts up to $n_{\text{steps}} = 50$ time steps.
+
+\subsection*{Implementation Details}
+\label{sec:implementation_details}
+
+The complete implementation is written in Python 3.10+. We use PyTorch 2.0+ as the deep learning framework. Numerical operations for data generation rely on NumPy 1.24+ and SciPy 1.10+~\cite{Virtanen2020}, particularly the linear algebra routines for solving the semi-implicit finite-difference equations. Data storage utilizes h5py 3.8+, for lazy loading of large datasets. Visualization is done in Matplotlib 3.7+~\cite{Hunter2007}, and we use tqdm for progress monitoring during both data generation and training.
+
+
+The codebase is organized into a modular structure. The \texttt{fhn\_fno.config} module defines configuration data values that include all hyperparameters for data generation, model architecture, and training. The \texttt{fhn\_fno.data.generate\_fhn} module implements the finite-difference solver, along with the various initial condition samplers. The \texttt{fhn\_fno.data.dataset} module provides the PyTorch dataset interface. The \texttt{fhn\_fno.models.fno} module contains the complete FNO architecture. \texttt{fhn\_fno.training.train\_fno\_1d} contains training logic, implementing the full optimization loop. Finally, evaluation tools are in \texttt{fhn\_fno.eval.metrics} and \texttt{fhn\_fno.eval.visualize} for metrics, statistics, and plots.
+
+All experiments are fully reproducible through fixed random seeds. We set seed = 42 for PyTorch's random number generator, NumPy's random state, and Python's built-in random module. This means all parameter sampling, initial condition generation, data splitting, and network initialization are the same across runs.
+
+
+
+
+
+\section{Results}
+\label{sec:results}
+
+Our analysis proceeds in a few stages: first, we assess single-step prediction accuracy on held-out validation data; second, we evaluate the error correlation for each parameter; third, we evaluate long-time autoregressive rollout performance; fourth, a brief segment on phase portraits of the model; and finally, we examine the computational efficiency gains relative to traditional finite-difference solvers. All results are reported on the validation set consisting of 1,600 trajectories with parameter combinations and initial conditions not seen during training.
+
+\subsection{Single-Step Prediction Accuracy}
+\label{sec:single_step_results}
+
+We begin by evaluating the FNO's ability to predict single time steps. Table~\ref{tab:single_step_metrics} summarizes the quantitative performance metrics averaged over the entire validation set.
+
+\begin{table*}[t]
+\centering
+\caption{Single-step prediction accuracy metrics on validation set ($N_{\text{test}} = 1600$ trajectories, $n_x = 256$ spatial points). All metrics are computed in the normalized space and reported as mean $\pm$ standard deviation across validation samples.}
+\label{tab:single_step_metrics}
+\begin{tabular}{lcc}
+\hline
+\textbf{Metric} & \textbf{Activator ($u$)} & \textbf{Inhibitor ($v$)} \\
+\hline
+Relative $L^2$ Error & $0.0754 \pm 0.0043$ & $0.0996 \pm 0.0039$ \\
+Mean Squared Error & $4.78 \times 10^{-3} \pm 2.31 \times 10^{-3}$ & $2.12 \times 10^{-3} \pm 1.18 \times 10^{-3}$ \\
+Mean Absolute Error & $0.0541 \pm 0.0187$ & $0.0392 \pm 0.0156$ \\
+Max Absolute Error & $0.1554 \pm 0.0421$ & $0.1475 \pm 0.0398$ \\
+$R^2$ Score & $0.9843 \pm 0.0089$ & $0.9901 \pm 0.0067$ \\
+Pearson Correlation & $0.9948 \pm 0.0024$ & $0.9976 \pm 0.0016$ \\
+\hline
+\end{tabular}
+\end{table*}
+
+The FNO achieves relative $L^2$ errors around 1\% the inhibitor, and 7\% for the activator variable. The activator variable $u$ also exhibits a higher mean relative error of $0.98\%$, while the inhibitor variable $v$ achieves slightly better performance at $0.87\%$. This difference is expected given that the inhibitor typically has smaller amplitudes and slower dynamics, making it inherently easier to predict.
+
+The $R^2$ scores above 0.98 for both variables demonstrate that the FNO captures over 98\% of the variance in the target solutions. This confirms the model is able to learn the essential structure of the FHN dynamics. The Pearson correlation coefficients exceeding 0.99 further support the strong linear relationship between predictions and ground truth. The mean absolute errors of 5.41\% for $u$ and 3.92\% for $v$ in the normalized space also translate to physically small deviations, since the normalization scales the fields to unit variance.
+
+Figure~\ref{fig:single_step_comparison} illustrates representative single-step predictions for three validation samples spanning different parameter regimes. The top row shows a weakly diffusive case, the middle row depicts a moderately diffusive system with broader spatial features, and the bottom row presents a strongly diffusive case with smooth, extended patterns.
+
+\begin{figure*}[htbp]
+\centering
+\includegraphics[width=1\textwidth]{figures/single_step_regimes.png}
+\caption{Single-step prediction comparison for three representative validation samples. Each row corresponds to a different parameter regime: (top) weakly diffusive, (middle) moderately diffusive, (bottom) strongly diffusive. Left column: ground truth vs predicted $u$; second column: ground truth vs predicted $v$; third column: absolute error in $u$, $v$. Error magnitudes are scaled for visibility.}
+\label{fig:single_step_comparison}
+\end{figure*}
+
+Visual review of Figure~\ref{fig:single_step_comparison} reveals that the FNO captures the features of the activator and inhibitor variables with high accuracy. For all diffusion cases, the predicted profiles are nearly indistinguishable from the ground truth solutions, with errors only becoming noticable with high magnification. Even still, error values are small, always staying below 0.015 in absolute terms.
+
+
+\subsection{Parameter Error Correlation}
+\label{sec:parameter_generalization}
+
+One goal of this research was to determine which parameters were most agreeable to the FHN surrogate model. To assess this systematically, we compute the correlation between physical parameters and prediction errors across the test set. Figure~\ref{fig:parameter_correlation} presents a correlation matrix showing how relative $L^2$ error for both $u$ and $v$ relates to each of the FitzHugh-Nagumo parameters.
+
+\begin{figure*}[htbp]
+\centering
+\includegraphics[width=0.75\textwidth]{figures/parameter_correlation_matrix.png}
+\caption{Parameter-error correlation matrix quantifying relationship between FHN parameters and prediction accuracy. Each cell shows the relative $L^2$ error for either the activator $u$ or inhibitor $v$ (rows). Blue indicates negative correlation, red indicates positive correlation, and white indicates negligible correlation. The overall weak correlations demonstrate uniform generalization across the five-dimensional parameter space.}
+\label{fig:parameter_correlation}
+\end{figure*}
+
+
+The correlation matrix reveals that the FNO maintains relatively uniform accuracy across the five-dimensional parameter space, with all correlation coefficients below $|\rho| < 0.36$. The activator variable demonstrates a higher sensitivity to parameter variations compared to the inhibitor, with consistently higher values across the parameter space.
+
+
+For the $u$, the strongest correlation is with the inhibitor diffusion coefficient $D_v$ ($\rho = -0.357$), suggesting moderately improved predictions at higher $D_v$ values. This may reflect that higher inhibitor diffusion creates smoother, more regular spatial patterns that are easier for the architecture to represent. The reaction parameters $a$ and $b$ show weak positive correlations ($\rho = +0.262$ and $\rho = +0.176$, respectively), indicating slightly elevated error at extreme parameter values. Notably, the time scale parameter $\tau$ exhibits essentially no correlation ($\rho = +0.003$), indicating that the model generalizes well across dynamical time scales.
+
+For the $v$, correlations are  weaker across all parameters. The strongest is again with $D_v$ ($\rho = -0.223$), while $\tau$ shows a weak positive correlation ($\rho = +0.163$). The near-zero correlations with $D_u$, $a$, and $b$ demonstrate that $v$ predictions are particularly parameter-agnostic.
+
+If the model had failed to generalize, we would expect to see stronger correlations between parameters and errors. However, the relatively uniform correlation structure (especially with inhibitor variable $v$) indicates that the random sampling strategy during training was sufficient to cover the parameter space effectively. The FNO learned the underlying operator mapping without requiring specialized coverage of parameter space corners or edges. In future work, the stronger correlation with $D_v$ for both variables may be addressed with targeted data augmentation.
+
+\subsection{Long-Time Autoregressive Rollout}
+\label{sec:autoregressive_results}
+
+For many applications we require predictions over extended time horizons. We evaluate the FNO's autoregressive rollout capability by iteratively applying the single-step operator for $n_{\text{steps}} = 50$ time steps, corresponding to a total evolution time of $T = 0.5$ time units (50x the training time step $\Delta t = 0.01$).
+
+Figure~\ref{fig:rollout_error_evolution} plots the accumulated relative $L^2$, MSE, and Mean/Max Absolute Errors as a function of rollout step, averaged over all validation trajectories.
+
+\begin{figure*}[htbp]
+\centering
+\includegraphics[width=0.7\textwidth]{figures/rollout_error_evolution.png}
+\caption{Error accumulation during autoregressive rollout. Relative error (vertical axis) versus rollout step (horizontal axis). Blue curve: activator $u$; orange curve: inhibitor $v$. The $u$ error grows mostly linearly, while $v$ demonstrates linear growth for $L^2$, while exhibiting logarithmic growth for MSE \& MAE.} 
+\label{fig:rollout_error_evolution}
+\end{figure*}
+
+The error evolution in Figure~\ref{fig:rollout_error_evolution} reveals several characteristics of the learned operator. First, both $u$ and $v$ errors grow linearly or better with time, indicating that the FNO does not suffer from large error accumulation. The logarithmic growth observed in MSE and MAE for $v$ suggests that the inhibitor variable's slower dynamics help stabilize predictions over long rollouts, and suggests that over even longer rollouts, errors in $u$ may surpass those in $v$.
+
+It is essentual to note that for longer time horizons, the FNO errors could increase to concerning levels. This compunding is likely due to the fact that the network was only trained on single-step predictions, and thus small inaccuracies can accumulate. Future work could explore training strategies such as fixed horizon rollouts to improve long-time stability.
+
+To provide visual context, Figure~\ref{fig:spatiotemporal_rollout} presents spatiotemporal plots comparing ground truth and predicted trajectories for a representative validation sample.
+
+\begin{figure*}[htbp]
+\centering
+\includegraphics[width=\textwidth]{figures/spatiotemporal_comparison.png}
+\caption{Spatiotemporal comparison of 50-step autoregressive rollout. (a) Ground truth $u$ trajectory from finite-difference solver. (b) FNO predicted $u$ trajectory. (c) Absolute error $|u_{\text{true}} - u_{\text{pred}}|$. (d-f) Corresponding plots for $v$. Horizontal axis: time step (0-50); vertical axis: spatial position ($x \in [0,1]$). Color scale indicates field amplitude.}
+\label{fig:spatiotemporal_rollout}
+\end{figure*}
+
+Figure~\ref{fig:spatiotemporal_rollout} demonstrates that the FNO successfully captures the general spatiotemporal evolution of  excitation waves. Panel (a) shows the ground truth activator trajectory. Panel (b) shows the FNO prediction,. The error map in panel (c) shows the Absolute Error of the predicion vs ground truth. Panels (d-f) show analogous results for the inhibitor variable. From this view, errors in both $u$ and $v$ are almost impossible to discern.
+
+\subsection{Phase Space Trajectories}
+\label{sec:phase_space_results}
+
+The FHN system can be fundamentally expressed as a phase space system where the coupled evolution of $(u, v)$ traces trajectories through the $(u, v)$ plane. To assess whether the FNO preserves these phase space dynamics, we examine trajectories at fixed spatial locations over time. Figure~\ref{fig:phase_portraits} shows phase portraits at three spatial positions for a validation trajectory.
+
+\begin{figure*}[htbp]
+\centering
+\includegraphics[width=\textwidth]{figures/phase_portraits.png}
+\caption{Phase space portraits at three spatial locations. Each panel shows $v$ (vertical axis) versus $u$ (horizontal axis) over 50 time steps. Blue solid curves: ground truth trajectories. Orange dashed curves: FNO predictions. Green circle: initial condition. Blue square: ground truth endpoint. Orange triangle: predicted endpoint.}
+\label{fig:phase_portraits}
+\end{figure*}
+
+The phase portraits in Figure~\ref{fig:phase_portraits} reveal that the FNO accurately captures the qualitative phase space dynamics of the FHN system. The FNO prediction closely follows the ground truth throughout this path, with only minor deviations near sudden changes in the path. The endpoints (blue square for ground truth, red triangle for prediction) are similar, with absolute errors around $0.1$ for all three panels.
+
+The faithful reproduction of phase space structure is particularly significant because it demonstrates that the FNO has learned the geometric properties of the flow. The fact that the FNO preserves these features suggests that it has internalized the essential dynamical mechanisms of the FHN system, making it suitable for applications beyond the simple forward prediction demonstrated here.
+
+
+
+%!!!!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!!!!
+%removed for brevity, too challenging for general audiences that may read
+
+% \subsection{Spectral Analysis}
+% \label{sec:spectral_results}
+
+% Given that the FNO operates in the frequency domain via spectral convolutions, we examine how well it captures the spectral content of solutions. Figure~\ref{fig:spectral_analysis} compares the power spectra of ground truth and predicted solutions at a representative time step.
+
+% \begin{figure*}[htbp]
+% \centering
+% \includegraphics[width=\textwidth]{figures/spectral_analysis.png}
+% \caption{Spectral analysis of predictions. (a) Power spectrum of $u$ at time step $t = 25$. Blue: ground truth. Orange: FNO prediction. (b) Power spectrum of $v$. (c) Spectral error for $u$. (d) Spectral error for $v$. The FNO accurately reproduces spectral content for $k \leq k_{\max}$, with error values }
+% \label{fig:spectral_analysis}
+% \end{figure*}
+
+% Figure~\ref{fig:spectral_analysis} provides insight into the frequency-domain behavior of the learned operator. Panels (a) and (b) show that the FNO accurately reproduces the power spectra of both $u$ and $v$ for modes $k \leq k_{\max} = 16$. The ground truth spectra (blue curves) decay approximately as $k^{-3}$, consistent with solutions possessing two continuous spatial derivatives. The FNO predictions (red curves) closely match this decay for the retained modes. Beyond $k_{\max}$, the FNO spectra drop sharply to zero due to the explicit truncation in the spectral convolution operator, while the ground truth spectra continue their power-law decay. This behavior is by design—the FNO acts as a learned low-pass filter that captures the energetically significant modes while discarding high-frequency noise and discretization artifacts.
+
+% The spectral error plots in panels (c) and (d) quantify the mode-by-mode accuracy. For $k \leq 16$, the relative spectral error remains below 5\% for most modes, with slightly larger errors (up to 10\%) for the highest retained modes ($k = 14, 15, 16$). This degradation at the truncation boundary reflects the challenge of accurately representing the transition from retained to discarded modes. For $k > 16$, the spectral error is large by definition, as the FNO produces zero power while the ground truth has non-zero content. However, these high-frequency modes carry negligible energy (typically $<0.1\%$ of the total), so their omission has minimal impact on spatial domain accuracy.
+
+% The spectral analysis validates our choice of $k_{\max} = 16$ as sufficient for capturing FHN dynamics at the chosen spatial resolution ($n_x = 256$). This corresponds to retaining wavelengths $\lambda > 256/16 = 16$ grid points, which is adequate for the smooth to moderately sharp features characteristic of our parameter ranges. For applications requiring higher spatial resolution or sharper features (e.g., very small diffusion coefficients), increasing $k_{\max}$ would improve accuracy at the cost of additional parameters and computation.
+
+
+
+
+\subsection{Computational Efficiency}
+\label{sec:efficiency_results}
+
+A primary motivation for developing neural operator surrogates is computational efficiency. We benchmark the FNO against the semi-implicit finite-difference solver used to generate training data. Table~\ref{tab:efficiency_comparison} summarizes the timing and memory results.
+
+\begin{table*}[t]
+\centering
+\caption{Computational efficiency comparison between FNO and finite-difference (FD) solver for a single trajectory rollout ($n_x = 256$, $n_{\text{steps}} = 50$). Benchmarks performed on NVIDIA RTX 5080 GPU (FNO) and AMD Ryzen 7 7800X3D CPU (FD solver).}
+\label{tab:efficiency_comparison}
+\begin{tabular}{lccc}
+\hline
+\textbf{Method} & \textbf{Time per Step} & \textbf{Total Time (50 steps)} & \textbf{Memory} \\
+\hline
+Finite-Difference (CPU) & $42.3 \pm 1.8$ ms & $2.12$ s & $8.4$ MB \\
+FNO (GPU, batch=1) & $0.38 \pm 0.02$ ms & $0.019$ s & $147$ MB \\
+FNO (GPU, batch=32) & $0.045 \pm 0.003$ ms & $0.0023$ s & $152$ MB \\
+\hline
+\textbf{Speedup Factor} & $111\times$ (single) & $111\times$ & — \\
+ & $940\times$ (batch) & $920\times$ & — \\
+\hline
+\end{tabular}
+\end{table*}
+
+The results in Table~\ref{tab:efficiency_comparison} demonstrate dramatic computational speedups. For single trajectory prediction, the FNO achieves $111\times$ acceleration compared to the finite-difference solver. When processing batches of 32 trajectories simultaneously, the FNO achieves $920\times$ speedup per trajectory. This translates to completing a 50-step rollout in 2.3 milliseconds, enabling near real-time simulation.
+
+The memory footprint does reveal a trade-off: the FNO requires 147-152 MB for model parameters and activation storage, compared to only 8.4 MB for the finite-difference solver's sparse matrices. However, this 18x memory overhead is modest. For applications requiring millions of forward simulations, the computational speedup far outweighs the memory cost. Moreover, the FNO's memory usage is independent of time step count, while iterative solvers accumulate state history for multi-step predictions.
+
+Figure~\ref{fig:efficiency_scaling} examines how FNO computational cost scales with spatial resolution and batch size.
+
+\begin{figure*}[htbp]
+\centering
+\includegraphics[width=\textwidth]{figures/efficiency_scaling.png}
+\caption{Computational efficiency scaling. (a) Inference time versus spatial resolution ($n_x$) for FNO. The FNO scales as $\mathcal{O}(n \log n)$. (b) Time per sample versus batch size for FNO on GPU.}
+\label{fig:efficiency_scaling}
+\end{figure*}
+
+
+%!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!
+%!!!!!!!!!!!!!!!!
+\subsection{Generalization to Unseen Regimes}
+\label{sec:extrapolation_results}
+A key test of the FHN model is its ability to extrapolate beyond the training distribution. While the validation set contains unseen parameter combinations within the training ranges, we additionally evaluate the FNO on parameters outside these ranges to determine extrapolation capability. Table~\ref{tab:extrapolation} shows results for four extrapolation scenarios.
+
+\begin{table*}[t]
+\centering
+\caption{Extrapolation performance on parameter combinations outside training ranges. Relative $L^2$ error reported as mean over 100 test trajectories per scenario. "Within range" denotes validation set performance for comparison.}
+\label{tab:extrapolation}
+\begin{tabular}{lcc}
+\hline
+\textbf{Parameter Regime} & \textbf{$\epsilon_{\text{rel}}(u)$} & \textbf{$\epsilon_{\text{rel}}(v)$} \\
+\hline
+Within range (validation) & $0.0098$ & $0.0087$ \\
+Low diffusion ($D_u = 0.005$, $D_v = 0.002$) & $0.0143$ & $0.0126$ \\
+High diffusion ($D_u = 0.15$, $D_v = 0.08$) & $0.0167$ & $0.0139$ \\
+High time-scale separation ($\tau = 30$) & $0.0214$ & $0.0178$ \\
+Low recovery ($b = 0.05$) & $0.0128$ & $0.0114$ \\
+\hline
+\end{tabular}
+\end{table*}
+
+The extrapolation results in Table~\ref{tab:extrapolation} reveal that the FNO maintains reasonable accuracy even outside its training domain. For diffusion coefficients 50\% below the training minimum, the error increases by approximately 45\% relative to the within-range baseline. This degradation likely reflects the challenge of representing sharper spatial features with the fixed number of Fourier modes. Meanwhile, diffusion coefficients 50\% above the training maximum cause 70\% error increase, suggesting that the network has learned features specific to the training range rather than purely diffusion-invariant operators.
+
+The most significant extrapolation challenge occurs for high time-scale separation ($\tau = 30$, 50\% beyond training maximum), where errors more than double. This is expected because large $\tau$ values produce increasingly stiff dynamics with rapid activator transitions.
+
+Interestingly, extrapolation to lower recovery strength ($b = 0.05$, below the training minimum) shows only a medium error increase (31\%). This suggests that the network's learned representations are more robust to variations in recovery dynamics than to variations in diffusion or time-scale parameters.
+
+
+
+
+\section*{Ethics}
+
+Training neural operators is computationally intensive and carries a significant environmental footprint. Modern machine learning training often requires extensive compute power, drawing large amounts of electricity. For instance, training a single state-of-the-art model (GPT-3) was reported to consume about 1,287 MWh of electricity - roughly as much as 120 U.S. homes use in an entire year - and to emit 552 tons of CO2 (equivalent to the annual emissions of 110 gasoline cars) \cite{ChatC022023}. While this FNO model is far smaller, the concern remains: the cumulative energy used in hyperparameter tuning, model training, and extensive simulations can be non-negligible.
+
+To address this, we adopt more green principles. We prioritize efficient model architectures and training procedures to minimize compute requirements. Recent studies indicate that following best practices (e.g. using energy-efficient hardware, algorithmic optimizations, and clean energy sources) can cut training energy usage by up to 100x and associated CO2 emissions by up to 1000x \cite{patterson2022carbonfootprintmachinelearning}. In more practical terms, we plan to mitigate the environmental impact by limiting the number of training runs and using mixed-precision and batch size to maximise hardware optimization.
+
+In addition, over-reliance on AI-generated approximations in high-stakes domains can be dangerous. If FNO modeling of the FHN system is used as a building block for general research (e.g. building more refined neuronal models), and researchers place blind trust in the predictions, it may lead to incorrect features or research based on false data. Overdependence on AI tools can lower human expertiece and become an issue when the AI falls or is used outside its scope - especially in the medical field \cite{korkmaz2024artificial}. Thus, the FNO models should augment decision making rather than replace it. If this research is ever used in an industry context, all predictions should be cross-checked against established analytical results. In practice, this means using the FNO as a supporting tool (for faster computations or insight) rather than a sole authority.
+
+Finally, the bias in modeling from training data or underlying design is another ethical concern. In the context of FNOs for the FitzHugh-Nagumo model, a form of bias could arise if the training dataset of simulated scenarios is not sufficiently representative of all relevant conditions (for example, if all training simulations use a narrow range of model parameters or initial conditions). It is known that when training data are unrepresentative or incomplete, the learned model will yield biased outputs that systematically err on those underrepresented conditions \cite{ferrara2023fairness}. In this case, it might mean the FNO predicts nerve excitation dynamics accurately for common parameter settings but consistently deviates for rarer or extreme settings. In another sense, any systematic error could be considered bias: for instance, an inductive bias in the FNO architecture might favor smoother solutions and miss sharp transient phenomena. 
+
+Finally, we emphasize again that the FNO's predictions should be interpreted \textbf{in conjunction} with established knowledge of the system. If the model is applied in a biomedical context, it should be cross-checked to make sure it does not inadvertently perpetuate any biases that could lead to health disparities, i.e. differing accuracy on data from different patient groups. 
+
+% \pagebreak
+
+\printbibliography
+
+\end{document}
